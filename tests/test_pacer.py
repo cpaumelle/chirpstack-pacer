@@ -984,7 +984,7 @@ class V2Service(unittest.TestCase):
 class BypassProbeDisagreement(unittest.TestCase):
     """Field report 2026-11-18: with ChirpStack stopped, its name resolved through the host's DNS search domains to
     another host with the port open. The bypass saw ChirpStack up and overrode the pacer's hold 30 s later, silently
-    until then. The disagreement is now said at once and counted."""
+    until then. A disagreement that lasts PROBE_DISAGREE_S is now said and counted; a restart's transient is not."""
 
     def setUp(self):
         Bypass.setUp(self)
@@ -992,17 +992,36 @@ class BypassProbeDisagreement(unittest.TestCase):
     def hb_as(self, now, reason):
         self.b.on_heartbeat({"gate_open": False, "reason": reason, "oldest_pending_age_s": 0}, now)
 
-    def test_said_once_per_episode_and_counted(self):
-        self.hb_as(11, "chirpstack_unhealthy")
+    def test_said_once_per_episode_and_counted_once_it_has_lasted(self):
+        def step(now, up, reason="chirpstack_unhealthy"):
+            self.hb_as(now, reason)                                      # a fresh heartbeat each second, as in service
+            self.b.decide(now, up)
         with self.assertLogs("cs-burst-bypass", "WARNING") as logs:
-            self.b.decide(11, True)
-            self.b.decide(12, True)
+            for now in range(11, 21):
+                step(now, True)
+            self.assertEqual(self.b.counts["probe_disagreement"], 0)     # 9 s: not yet PROBE_DISAGREE_S (10 s)
+            for now in range(21, 26):
+                step(now, True)
         self.assertEqual(sum("PROBE DISAGREEMENT" in m for m in logs.output), 1)
         self.assertEqual(self.b.counts["probe_disagreement"], 1)
-        self.b.decide(13, False)                                         # the probe agrees again: episode over
+        step(26, False)                                                  # the probe agrees again: episode over
         self.assertIsNone(self.b.disagree_since)
-        self.b.decide(14, True)
+        for now in range(27, 38):
+            step(now, True)
         self.assertEqual(self.b.counts["probe_disagreement"], 2)
+
+    def test_a_restart_transient_is_not_reported(self):
+        """Field re-test 2026-11-18: ChirpStack's port opens or closes a second before the pacer's HTTP check agrees."""
+        self.hb_as(11, "chirpstack_unhealthy")
+        self.b.decide(11, True)
+        self.b.decide(12, True)
+        self.b.decide(13, False)
+        self.hb_as(20, "chirpstack_unhealthy")
+        self.b.decide(20, True)
+        self.b.decide(21.5, True)
+        self.hb_as(22, "resuming")
+        self.b.decide(22, True)
+        self.assertEqual(self.b.counts["probe_disagreement"], 0)
 
     def test_no_disagreement_when_both_say_down_or_the_pacer_holds_for_another_reason(self):
         self.hb_as(11, "chirpstack_unhealthy")

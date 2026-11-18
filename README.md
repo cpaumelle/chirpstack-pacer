@@ -114,8 +114,9 @@ silently. Payloads and credentials are never logged.
   container. When that container stops, Docker no longer knows the name and can pass it to the host's resolver,
   which may append the host's DNS search domains and return **another machine** with the same port open. The probe
   then reports a stopped ChirpStack as up. Set `dns_search: "."` on both services (as `examples/docker-compose.yml`
-  does), or use a name that cannot resolve outside the stack. The bypass warns at once (`PROBE DISAGREEMENT`, counter
-  `cs_burst_bypass_probe_disagreement_total`) when the pacer reports ChirpStack unhealthy and its own probe reaches it.
+  does), or use a name that cannot resolve outside the stack. The bypass warns (`PROBE DISAGREEMENT`, counter
+  `cs_burst_bypass_probe_disagreement_total`) when the pacer has reported ChirpStack unhealthy for `PROBE_DISAGREE_S`
+  (10 s) while its own probe reaches it; the second or so of disagreement while ChirpStack stops or starts is ignored.
 - Gateway forwarders that set `rx_info.uplink_id` (chirpstack-gateway-bridge and chirpstack-mqtt-forwarder do).
 - Python 3.12 if you run it outside the container; `paho-mqtt` 2.1 and `chirpstack-api` (protobuf, used only by the
   optional `STAMP_GW_TIME` hook).
@@ -187,6 +188,7 @@ pacer.
 | `MAX_HOLD_S` | `30` | backlog allowance: overdue after `MAX_HOLD_S` + `PACE_MS` × its frames, or `MAX_HOLD_S` without a release |
 | `PACE_MS` | `400` | must match the pacer's |
 | `STOPPING_GRACE_S` | `60` | after the pacer announces a clean stop |
+| `PROBE_DISAGREE_S` | `10` | warn (`PROBE DISAGREEMENT`) when the pacer has reported ChirpStack unhealthy this long while this probe reaches it; keep it below `MAX_HOLD_S` |
 | `MAX_TRACK` | `500000` | bound on frames tracked |
 | `METRICS_PORT` | `9111` | `/metrics` and `/health` |
 

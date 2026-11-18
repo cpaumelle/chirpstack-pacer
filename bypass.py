@@ -108,6 +108,10 @@ class BypassCore:
         self.counts = {"seen": 0, "forwarded": 0, "untracked_evicted": 0, "activations": 0, "handed_back": 0,
                        "untracked_accepted": 0, "probe_disagreement": 0}
         self.disagree_since: float | None = None                      # pacer says ChirpStack is down, our probe says up
+        self.disagree_warned = False
+        # A ChirpStack stopping or starting opens/closes its port a moment before the pacer's HTTP check agrees, so a
+        # disagreement is only reported once it has lasted this long (field re-test 2026-11-18: 4 transient ones).
+        self.probe_disagree_s = 10.0
 
     @staticmethod
     def ident(topic: str, payload: bytes) -> tuple[str, bytes]:
@@ -224,17 +228,22 @@ class BypassCore:
             return "pacer heartbeat stale" if self.hb_at is not None else "no pacer heartbeat"
         r = self.hb.get("reason")
         disagree = r == "chirpstack_unhealthy" and chirpstack_up
-        if disagree and self.disagree_since is None:
-            # Said at once, not when the backlog turns overdue: the usual cause is a probe that reaches something else,
-            # e.g. a stopped container's name resolved by the host's DNS search domains (see README, Requirements).
-            self.disagree_since = now
-            self.counts["probe_disagreement"] += 1
-            log.warning("PROBE DISAGREEMENT: the pacer reports ChirpStack unhealthy but this bypass's probe reaches it. "
-                        "If ChirpStack is really down, the probe target resolves or connects to something else; the "
-                        "bypass will override the pacer's hold once a backlog is overdue")
-        elif not disagree and self.disagree_since is not None:
-            log.info("probe disagreement over after %.0fs", now - self.disagree_since)
-            self.disagree_since = None
+        if disagree:
+            if self.disagree_since is None:
+                self.disagree_since, self.disagree_warned = now, False
+            if not self.disagree_warned and now - self.disagree_since >= self.probe_disagree_s:
+                # Said well before the backlog turns overdue: the usual cause is a probe that reaches something else,
+                # e.g. a stopped container's name resolved by the host's DNS search domains (see README, Requirements).
+                self.disagree_warned = True
+                self.counts["probe_disagreement"] += 1
+                log.warning("PROBE DISAGREEMENT for %.0fs: the pacer reports ChirpStack unhealthy but this bypass's probe "
+                            "reaches it. If ChirpStack is really down, the probe target resolves or connects to something "
+                            "else; the bypass will override the pacer's hold once a backlog is overdue",
+                            now - self.disagree_since)
+        elif self.disagree_since is not None:
+            if self.disagree_warned:
+                log.info("probe disagreement over after %.0fs", now - self.disagree_since)
+            self.disagree_since, self.disagree_warned = None, False
         if r == "hold" or (r in LEGIT_HOLD_IF_CHIRPSTACK_DOWN and not chirpstack_up):
             self.legit_at = now                                      # operator hold, or ChirpStack really down: the spool is the point
             return None
@@ -307,6 +316,7 @@ def run(env=os.environ) -> None:
                       pace_s=float(env.get("PACE_MS", "400")) / 1000, replay_s=float(env.get("REPLAY_S", "5")),
                       reorder_s=float(env.get("REORDER_MS", "6000")) / 1000, reorder_max_s=float(env.get("REORDER_MAX_S", "20")))
     core.stopping_grace_s = float(env.get("STOPPING_GRACE_S", "60"))
+    core.probe_disagree_s = float(env.get("PROBE_DISAGREE_S", "10"))
     lock, tick = threading.Lock(), [time.monotonic()]
     client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id=env.get("CLIENT_ID", "cs-burst-bypass"),
                          clean_session=True, protocol=mqtt.MQTTv311)
