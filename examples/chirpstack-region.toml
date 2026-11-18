@@ -1,0 +1,11 @@
+# In each region configuration (e.g. region_eu868.toml), point ChirpStack's uplink EVENTS at the pacer's output prefix.
+# State and command topics stay direct, so gateway state and downlinks are untouched. Keep your other keys as they are.
+[[regions]]
+  id = "eu868"
+  # ...
+
+  [regions.gateway.backend.mqtt]
+    event_topic = "pacer/gateway/+/event/+"
+    state_topic = "gateway/+/state/+"
+    command_topic = "gateway/{{ gateway_id }}/command/{{ command }}"
+    # server, username, password, qos, ... unchanged

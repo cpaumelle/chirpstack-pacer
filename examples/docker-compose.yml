@@ -1,0 +1,52 @@
+# Example only: add these two services next to an existing ChirpStack v4 stack that uses Mosquitto.
+# Service names assume the broker is reachable as `mosquitto` and ChirpStack's REST/health port as `chirpstack:8080`.
+services:
+  burst-pacer:
+    build: { context: .. }
+    restart: unless-stopped
+    environment:
+      MQTT_SERVER: mosquitto:1883
+      MQTT_USERNAME: "${PACER_MQTT_USERNAME}"
+      MQTT_PASSWORD: "${PACER_MQTT_PASSWORD}"
+      HEALTH: http://chirpstack:8080/      # the gate: release only while this answers
+      PACE_MS: "400"                        # per-device spacing; must exceed ChirpStack's deduplication delay (200 ms)
+      REPLAY_S: "5"                         # gw_time this far behind arrival marks a gateway backlog replay
+      REORDER_MS: "6000"                    # hold a replaying device this long after its latest replay ...
+      REORDER_MAX_S: "20"                   # ... but never longer than this after the first
+      INTEGRATION_TOPIC: application/+/device/+/event/up   # ChirpStack's uplink events: cancel what it accepted ("" = off)
+    volumes:
+      - pacer_spool:/var/lib/cs-burst-pacer
+    depends_on:
+      mosquitto: { condition: service_healthy }
+      # deliberately NOT depending on chirpstack: the pacer must run (and spool) while ChirpStack is down
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:9110/health', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+
+  burst-bypass:                             # automatic fail-open if the pacer crashes or hangs
+    build: { context: .. }
+    restart: unless-stopped
+    command: ["python3", "/app/bypass.py"]
+    environment:
+      MQTT_SERVER: mosquitto:1883
+      MQTT_USERNAME: "${PACER_MQTT_USERNAME}"
+      MQTT_PASSWORD: "${PACER_MQTT_PASSWORD}"
+      CHIRPSTACK_TCP: tcp://chirpstack:8080
+      STALE_S: "10"
+      MAX_HOLD_S: "30"                      # backlog allowance: + PACE_MS per frame
+      PACE_MS: "400"                        # must match the pacer's
+      REPLAY_S: "5"                         # these three too: the bypass reorders gateway replays like the pacer
+      REORDER_MS: "6000"
+      REORDER_MAX_S: "20"
+    depends_on:
+      mosquitto: { condition: service_healthy }
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:9111/health', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+
+volumes:
+  pacer_spool: {}
