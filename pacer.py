@@ -691,6 +691,7 @@ class Pacer:
         self.m = Metrics()
         self.lock = threading.Lock()
         self.wake = threading.Event()
+        self.requeue_skipped = 0                                       # last _requeue_recent: accepted, so not re-queued
         self.recent: list[tuple[float, Item]] = []                     # (publish COMPLETED, item); written by the release
                                                                        # thread, changed and read elsewhere under the lock
         self.pending_ref: float | None = None                          # EARLIEST unrecovered on_connect's clock() (under the lock)
@@ -888,12 +889,14 @@ class Pacer:
             epoch, ref = self.epoch, self.pending_ref
         if epoch != self.recovered_epoch:
             n = self._requeue_recent(now, ref=ref if ref is not None else now)
+            skipped = self.requeue_skipped
             with self.lock:
                 self.recovered_epoch, self.open_since = epoch, None
                 if self.epoch == epoch:                              # no reconnect during this recovery: nothing pending
                     self.pending_ref = None                          # (else keep the earlier boundary: a superset window)
-            if n:
-                log.warning("reconnected: re-queued %d frame(s) released in the last %.0fs before it", n, self.resend_s)
+            if n or skipped:
+                log.warning("reconnected: re-queued %d frame(s) released in the last %.0fs before it; skipped %d already "
+                            "accepted by ChirpStack", n, self.resend_s, skipped)
         if now - self._health_at >= self.health_every:
             self._health_at, self._health_ok = now, healthy(self.health)
         hold = os.path.exists(self.hold_file)
@@ -901,7 +904,8 @@ class Pacer:
             self.reason = "hold" if hold else "chirpstack_unhealthy"
             if self.open_since is not None:                          # just closed: re-queue what may have been lost
                 n = self._requeue_recent(now)
-                log.warning("gate closed (%s); re-queued %d frame(s) released in the last %.0fs", self.reason, n, self.resend_s)
+                log.warning("gate closed (%s); re-queued %d frame(s) released in the last %.0fs; skipped %d already "
+                            "accepted by ChirpStack", self.reason, n, self.resend_s, self.requeue_skipped)
             self.open_since = None
             return False
         resend, gave_up = None, False
@@ -1042,8 +1046,9 @@ class Pacer:
             done = ({it.frame_id() for it in window if self._accepted_lately(it, now)} - {None}) if self.cancel_copies else set()
             back = [it for it in window if not self._accepted_lately(it, now) and it.frame_id() not in done]   # nor copies
             self.recent.clear()
-        if len(window) > len(back):
-            self.m.inc("resend_skipped_accepted", len(window) - len(back))
+        self.requeue_skipped = len(window) - len(back)               # for the caller's log line (resend_skipped_accepted)
+        if self.requeue_skipped:
+            self.m.inc("resend_skipped_accepted", self.requeue_skipped)
         if not back:
             return 0
         try:

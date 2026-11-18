@@ -110,6 +110,12 @@ silently. Payloads and credentials are never logged.
 - For the accepted-by-ChirpStack cancel: ChirpStack's MQTT integration on the **same broker**, so the pacer can
   subscribe to `application/+/device/+/event/up` (JSON or protobuf marshaler). Without it, set `INTEGRATION_TOPIC=""`:
   everything else works, and a frame the bypass delivered is sent again by the recovered pacer (rejected on FCnt).
+- Probe names that resolve **only inside the stack**. `HEALTH` (pacer) and `CHIRPSTACK_TCP` (bypass) name ChirpStack's
+  container. When that container stops, Docker no longer knows the name and can pass it to the host's resolver,
+  which may append the host's DNS search domains and return **another machine** with the same port open. The probe
+  then reports a stopped ChirpStack as up. Set `dns_search: "."` on both services (as `examples/docker-compose.yml`
+  does), or use a name that cannot resolve outside the stack. The bypass warns at once (`PROBE DISAGREEMENT`, counter
+  `cs_burst_bypass_probe_disagreement_total`) when the pacer reports ChirpStack unhealthy and its own probe reaches it.
 - Gateway forwarders that set `rx_info.uplink_id` (chirpstack-gateway-bridge and chirpstack-mqtt-forwarder do).
 - Python 3.12 if you run it outside the container; `paho-mqtt` 2.1 and `chirpstack-api` (protobuf, used only by the
   optional `STAMP_GW_TIME` hook).
@@ -175,7 +181,7 @@ pacer.
 |---|---|---|
 | `MQTT_SERVER`, `MQTT_USERNAME`, `MQTT_PASSWORD` | as above | |
 | `CLIENT_ID` | `cs-burst-bypass` | clean session |
-| `CHIRPSTACK_TCP` | `tcp://chirpstack:8080` | its own, differently made ChirpStack probe |
+| `CHIRPSTACK_TCP` | `tcp://chirpstack:8080` | its own, differently made ChirpStack probe (a TCP connect: it must not resolve outside the stack, see Requirements) |
 | `STALE_S` | `10` | heartbeat age that activates the bypass |
 | `INTEGRATION_TOPIC` | `application/+/device/+/event/up` | stop tracking receptions ChirpStack reports accepted (the pacer cancels them, so no output ever comes), matched on the pacer's identity (device, FCnt, FPort, gateway, uplink id); empty turns it off |
 | `MAX_HOLD_S` | `30` | backlog allowance: overdue after `MAX_HOLD_S` + `PACE_MS` × its frames, or `MAX_HOLD_S` without a release |
@@ -192,11 +198,26 @@ pacer.
 `memory_queued{reason}`, `unpaced{reason}`, `replays`, `reorder_holds`, `forced_reconnects`, `publish_failures`,
 `stamped`; gauges `broker_queues_qos0`, `gate_open`, `pending`, `max_lag_seconds`, `paused_seconds_total`, `loop_age_seconds`.
 
+`cs_burst_bypass_*`: counters `seen`, `forwarded`, `activations`, `handed_back`, `untracked_evicted`,
+`untracked_accepted`, `probe_disagreement`; gauges `active`, `tracked`, `tracked_bytes`, `draining`,
+`oldest_tracked_age_seconds`, `most_overdue_seconds`.
+
+When the gate closes (or the broker connection drops), the pacer logs how many recent releases it re-queued **and how
+many it skipped** because ChirpStack had already reported them accepted: `re-queued 0 … skipped 2` means ChirpStack
+had those frames, so a loss after it lies downstream of ChirpStack's integration event, not in the re-send.
+
 ## Known issues
 
 - **Residual duplicates.** A frame the bypass delivered and the pacer released before ChirpStack's event reached it
   arrives twice; ChirpStack rejects the second copy on FCnt. With the sync gate this needs the event to be published
   after the pacer reconnected, i.e. a short race, not the normal case.
+- **A bypass that wrongly sees ChirpStack up during a real outage costs that outage's frames.** It overrides the
+  pacer's hold once a backlog is overdue (`MAX_HOLD_S`) and forwards into the stopped ChirpStack. It also stays active
+  for a while after ChirpStack returns and forwards devices' **new** frames while the pacer is still resuming, so the
+  pacer's older spooled copies are then rejected on FCnt. That is no worse than running without the pacer, but the
+  pacer's gain for that outage is lost. A field deployment hit this through DNS (see Requirements); the
+  `PROBE DISAGREEMENT` warning is the tell. The bypass's probe checks only that something accepts a connection on the
+  port, not that it is ChirpStack.
 - **The sync marker is sometimes not echoed after a restart** (1 of 3 broker restarts on the bench, before markers
   were re-sent). The cause is not found yet. The pacer now sends the marker again after `SYNC_IDLE_S` of quiet;
   `sync_marker_resent` counts it, and `sync_gave_up` counts the degraded release at `SYNC_MAX_S`.

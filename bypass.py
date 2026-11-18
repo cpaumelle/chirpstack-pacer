@@ -106,7 +106,8 @@ class BypassCore:
         # identity the pacer cancels on: a reused uplink id with another FCnt is another entry, never overwritten.
         self.by_rx: dict[tuple, dict[tuple[str, bytes], None]] = {}
         self.counts = {"seen": 0, "forwarded": 0, "untracked_evicted": 0, "activations": 0, "handed_back": 0,
-                       "untracked_accepted": 0}
+                       "untracked_accepted": 0, "probe_disagreement": 0}
+        self.disagree_since: float | None = None                      # pacer says ChirpStack is down, our probe says up
 
     @staticmethod
     def ident(topic: str, payload: bytes) -> tuple[str, bytes]:
@@ -222,6 +223,18 @@ class BypassCore:
         if hb_age > self.stale_s:
             return "pacer heartbeat stale" if self.hb_at is not None else "no pacer heartbeat"
         r = self.hb.get("reason")
+        disagree = r == "chirpstack_unhealthy" and chirpstack_up
+        if disagree and self.disagree_since is None:
+            # Said at once, not when the backlog turns overdue: the usual cause is a probe that reaches something else,
+            # e.g. a stopped container's name resolved by the host's DNS search domains (see README, Requirements).
+            self.disagree_since = now
+            self.counts["probe_disagreement"] += 1
+            log.warning("PROBE DISAGREEMENT: the pacer reports ChirpStack unhealthy but this bypass's probe reaches it. "
+                        "If ChirpStack is really down, the probe target resolves or connects to something else; the "
+                        "bypass will override the pacer's hold once a backlog is overdue")
+        elif not disagree and self.disagree_since is not None:
+            log.info("probe disagreement over after %.0fs", now - self.disagree_since)
+            self.disagree_since = None
         if r == "hold" or (r in LEGIT_HOLD_IF_CHIRPSTACK_DOWN and not chirpstack_up):
             self.legit_at = now                                      # operator hold, or ChirpStack really down: the spool is the point
             return None

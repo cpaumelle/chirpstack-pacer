@@ -4,6 +4,7 @@ services:
   burst-pacer:
     build: { context: .. }
     restart: unless-stopped
+    dns_search: "."                         # probe names resolve inside the stack only (README, Requirements)
     environment:
       MQTT_SERVER: mosquitto:1883
       MQTT_USERNAME: "${PACER_MQTT_USERNAME}"
@@ -29,6 +30,7 @@ services:
     build: { context: .. }
     restart: unless-stopped
     command: ["python3", "/app/bypass.py"]
+    dns_search: "."                         # as above: a stopped ChirpStack must not resolve to another host
     environment:
       MQTT_SERVER: mosquitto:1883
       MQTT_USERNAME: "${PACER_MQTT_USERNAME}"

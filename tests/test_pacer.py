@@ -981,6 +981,39 @@ class V2Service(unittest.TestCase):
         self.assertEqual(again.m.total("cancelled"), 58)
 
 
+class BypassProbeDisagreement(unittest.TestCase):
+    """Field report 2026-11-18: with ChirpStack stopped, its name resolved through the host's DNS search domains to
+    another host with the port open. The bypass saw ChirpStack up and overrode the pacer's hold 30 s later, silently
+    until then. The disagreement is now said at once and counted."""
+
+    def setUp(self):
+        Bypass.setUp(self)
+
+    def hb_as(self, now, reason):
+        self.b.on_heartbeat({"gate_open": False, "reason": reason, "oldest_pending_age_s": 0}, now)
+
+    def test_said_once_per_episode_and_counted(self):
+        self.hb_as(11, "chirpstack_unhealthy")
+        with self.assertLogs("cs-burst-bypass", "WARNING") as logs:
+            self.b.decide(11, True)
+            self.b.decide(12, True)
+        self.assertEqual(sum("PROBE DISAGREEMENT" in m for m in logs.output), 1)
+        self.assertEqual(self.b.counts["probe_disagreement"], 1)
+        self.b.decide(13, False)                                         # the probe agrees again: episode over
+        self.assertIsNone(self.b.disagree_since)
+        self.b.decide(14, True)
+        self.assertEqual(self.b.counts["probe_disagreement"], 2)
+
+    def test_no_disagreement_when_both_say_down_or_the_pacer_holds_for_another_reason(self):
+        self.hb_as(11, "chirpstack_unhealthy")
+        self.b.decide(11, False)
+        self.hb_as(12, "hold")
+        self.b.decide(12, True)
+        self.hb_as(13, "ok")
+        self.b.decide(13, True)
+        self.assertEqual(self.b.counts["probe_disagreement"], 0)
+
+
 class V2Bypass(unittest.TestCase):
     setUp = Bypass.setUp
 
@@ -1175,6 +1208,22 @@ class V2ResendSkipsAccepted(unittest.TestCase):
         self.assertFalse(self.p.gate(self.t + 1))
         self.assertEqual(self.p.core.depth(), 1)                         # only the frame ChirpStack never confirmed
         self.assertEqual(self.p.m.total("resend_skipped_accepted"), 1)
+
+    def test_the_gate_closed_log_line_says_how_many_accepted_frames_it_skipped(self):
+        """Field report 2026-11-18: "re-queued 0" alone read as a re-send bug; the frames had been accepted."""
+        a, uid = uplink_with_id(data_up("26011234", 1))
+        b, _ = uplink_with_id(data_up("26011234", 2))
+        self.p.on_message(self.cl, None, SimpleNamespace(topic=T, payload=a, mid=1, qos=1))
+        self.p.on_message(self.cl, None, SimpleNamespace(topic=T, payload=b, mid=2, qos=1))
+        self.assertTrue(self.p.gate(self.t))
+        self.p.release(self.cl, self.t)
+        self.p.release(self.cl, self.t + 0.5)
+        self.p.on_message(self.cl, None, SimpleNamespace(topic=EV, payload=up_event("26011234", [(gw_id(T), uid)], 1), mid=3, qos=1))
+        self.health = False
+        with self.assertLogs("cs-burst-pacer", "WARNING") as logs:
+            self.assertFalse(self.p.gate(self.t + 1))
+        self.assertEqual(self.p.requeue_skipped, 1)
+        self.assertTrue(any("re-queued 1 frame(s)" in m and "skipped 1 already accepted" in m for m in logs.output), logs.output)
 
 
 
