@@ -714,7 +714,9 @@ class Pacer:
     # ── input ──
     def on_connect(self, client, *a) -> None:
         """Subscribe, then publish the end-of-queue marker (SYNC); the gate stays closed until it comes back."""
-        topics = [(self.in_topic, 1), (self.sync_topic, 1)] + ([(self.integration_topic, 1)] if self.integration_topic else [])
+        # A shadow subscriber must not accumulate gateway events when disconnected, even if a gateway publishes QoS 1.
+        input_qos = 1 if self.integration_topic else 0
+        topics = [(self.in_topic, input_qos), (self.sync_topic, 1)] + ([(self.integration_topic, 1)] if self.integration_topic else [])
         client.subscribe(topics)
         now = self.clock()
         with self.lock:                                               # short: no I/O here, paho's thread must keep reading

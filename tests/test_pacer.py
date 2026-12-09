@@ -1140,6 +1140,20 @@ class V2Sync(unittest.TestCase):
     class Client(FakeClient):
         def subscribe(self, topics): self.subs = topics
 
+    def test_shadow_subscribes_to_gateway_input_at_qos_zero(self):
+        p = self.make(INTEGRATION_TOPIC="")
+        cl = self.Client()
+        p.on_connect(cl)
+        self.assertIn((p.in_topic, 0), cl.subs)
+        self.assertNotIn((p.in_topic, 1), cl.subs)
+
+    def test_active_subscribes_to_gateway_and_integration_at_qos_one(self):
+        p = self.make(INTEGRATION_TOPIC="application/+/device/+/event/up")
+        cl = self.Client()
+        p.on_connect(cl)
+        self.assertIn((p.in_topic, 1), cl.subs)
+        self.assertIn((p.integration_topic, 1), cl.subs)
+
     def test_gate_waits_for_the_marker_then_releases(self):
         cl = self.Client()
         self.p.on_connect(cl)
