@@ -55,7 +55,7 @@ from collections import OrderedDict
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from pacer import PacerCore, accepted_receptions, key_of, phy_of, topic_matches                         # dependency-free: frame identity and per-device pacing
+from pacer import PacerCore, accepted_receptions, gateway_identity_matches, identity_checked_gateways, key_of, phy_of, topic_matches                         # dependency-free: frame identity and per-device pacing
 
 log = logging.getLogger("cs-burst-bypass")
 STATUS_TOPIC = "pacer/_status/pacer"
@@ -304,6 +304,7 @@ def tcp_up(target: str, timeout: float = 2.0) -> bool:
 def run(env=os.environ) -> None:
     import paho.mqtt.client as mqtt
     in_topic, prefix = env.get("IN_TOPIC", "gateway/+/event/+"), env.get("OUT_PREFIX", "pacer/")
+    identity_gateways = identity_checked_gateways(env)
     integration = env.get("INTEGRATION_TOPIC", "application/+/device/+/event/up")   # the pacer's; empty turns it off
     probe = env.get("CHIRPSTACK_TCP", "tcp://chirpstack:8080")
     stop = threading.Event()
@@ -331,6 +332,8 @@ def run(env=os.environ) -> None:
         log.info("connected (rc=%s)", rc)
 
     def on_message(c, u, msg):
+        if not gateway_identity_matches(identity_gateways, msg.topic, msg.payload):
+            return
         now, out = time.monotonic(), []
         with lock:
             if msg.topic == STATUS_TOPIC:

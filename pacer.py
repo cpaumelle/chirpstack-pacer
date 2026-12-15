@@ -87,6 +87,7 @@ import hashlib
 import json
 import logging
 import os
+import re
 import socket
 import signal
 import sqlite3
@@ -321,6 +322,43 @@ def topic_matches(sub: str, topic: str) -> bool:
         if i >= len(t) or (part != "+" and part != t[i]):
             return False
     return len(s) == len(t)
+
+
+def identity_checked_gateways(env):
+    raw = env.get("MQTT_IDENTITY_GATEWAYS", "")
+    if not raw:
+        return frozenset()
+    ids = raw.split(",")
+    if any(not re.fullmatch(r"[a-f0-9]{16}", item) for item in ids):
+        raise ValueError("MQTT_IDENTITY_GATEWAYS requires comma-separated lowercase 16-hex EUIs")
+    return frozenset(ids)
+
+
+def gateway_identity_matches(ids, topic, payload):
+    """For admitted Native gateways, bind the broker-authorised topic to the decoded reception."""
+    parts = topic.split("/")
+    if len(parts) < 2 or parts[0] != "gateway" or parts[1] not in ids:
+        return True
+    if len(parts) != 4 or parts[2] != "event" or parts[3] not in ("up", "stats"):
+        return False
+
+    from chirpstack_api import gw
+    from google.protobuf.json_format import Parse, ParseError
+    from google.protobuf.message import DecodeError
+
+    event = gw.UplinkFrame() if parts[3] == "up" else gw.GatewayStats()
+    try:
+        # Match the JSON/protobuf discriminator in the deployed ChirpStack v4.17 MQTT backend.
+        if b"gatewayId" in payload:
+            Parse(payload.decode("utf-8"), event)
+        else:
+            event.ParseFromString(payload)
+    except (DecodeError, ParseError, UnicodeError, RecursionError, ValueError):
+        return False
+    if parts[3] == "up":
+        return (event.HasField("rx_info") and not event.HasField("rx_info_legacy")
+                and event.rx_info.gateway_id == parts[1])
+    return not event.gateway_id_legacy and event.gateway_id == parts[1]
 
 
 def is_uplink_event(topic: str) -> bool:
@@ -652,6 +690,7 @@ class Pacer:
         self.clock, self.wall = clock, wall
         self.in_topic = env.get("IN_TOPIC", "gateway/+/event/+")
         self.out_prefix = env.get("OUT_PREFIX", "pacer/")
+        self.identity_gateways = identity_checked_gateways(env)
         self.health = env.get("HEALTH", "http://chirpstack:8080/")   # the chirpstack compose healthcheck's own signal
         self.health_every = float(env.get("HEALTH_EVERY_S", "1"))
         self.resume_s = float(env.get("RESUME_S", "5"))
@@ -749,6 +788,11 @@ class Pacer:
             return
         if self.integration_topic and topic_matches(self.integration_topic, msg.topic):
             self.on_accepted(msg.payload)                            # a ChirpStack integration uplink event
+            if msg.qos > 0:
+                client.ack(msg.mid, msg.qos)
+            return
+        if not gateway_identity_matches(self.identity_gateways, msg.topic, msg.payload):
+            self.m.inc("gateway_identity_denied")
             if msg.qos > 0:
                 client.ack(msg.mid, msg.qos)
             return
